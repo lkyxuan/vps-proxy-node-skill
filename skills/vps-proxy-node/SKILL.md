@@ -104,6 +104,7 @@ sshpass -e ssh -o StrictHostKeyChecking=no -o PubkeyAuthentication=no -o Preferr
    `ssh -o PreferredAuthentications=publickey -o IdentitiesOnly=yes -i ~/.ssh/id_xxx root@IP 'echo OK'`
 3. **只有第 2 步成功**,才设 `PasswordAuthentication no`。
 4. **Ubuntu 大坑**:cloud-init 会在 `/etc/ssh/sshd_config.d/*.conf` 里写 `PasswordAuthentication yes`,**覆盖主配置**。关密码时必须一并改这些 drop-in 文件。用 `sshd -T | grep passwordauthentication` 看**最终生效值**才算数。
+   - 还要关 **`KbdInteractiveAuthentication`**:有的服务商镜像开着键盘交互(PAM),`PasswordAuthentication no` 之后旧密码照样能从这条路登进来。`sshd -T | grep kbdinteractive` 必须是 `no`。
 5. 双向验证:密钥能登 ✓ + 密码被拒(`Permission denied (publickey)`)✓。
 6. 帮用户在本机 `~/.ssh/config` 加一个别名,以后 `ssh 别名` 直接登:
    ```
@@ -211,6 +212,12 @@ sb add anytls 2053      # 用户用 Surge 时必加(自签证书,和 Hy2 共用 
 ```
 - 233boy 生成的 Reality **short_id 是空字符串**,链接里没有 `sid=`,客户端 short-id 填 `""` 即可。
 - 自签证书指纹:`openssl x509 -in /etc/sing-box/bin/tls.cer -noout -fingerprint -sha256`,Surge 可用 `server-cert-fingerprint-sha256=` 钉证书,比 `skip-cert-verify` 安全。
+**Hy2 端口跳跃**(推荐):运营商有时会掐单个 UDP 端口,让客户端在一段端口里跳更难被针对。sing-box 服务端不用改,用 `scripts/hy2-hop.sh` 把一段 UDP 端口 REDIRECT 到 Hy2 端口(装成 `hy2-hop.service`,开机自动生效):
+```bash
+scp scripts/hy2-hop.sh root@IP:/root/_hop.sh && ssh root@IP 'HY2_PORT=8443 HOP_PORTS=20000-40000 bash /root/_hop.sh && rm /root/_hop.sh'
+```
+生成客户端配置/订阅时带 `HY2_HOP_PORTS=20000-40000`,Clash 节点会加 `ports:`,Surge 加 `port-hopping=`。面板有安全组的话放行这段 UDP。
+
 具体配置名用 `sb info` / `sb list` 查。部署完提醒用户:**如果服务商面板有安全组,要放行 443/TCP、2053/TCP 和 Hy2 的 UDP 端口**。
 
 **在服务器上自测三个协议**(本机开着代理时从本机测不准,直接在 VPS 上起一个临时 sing-box 客户端连自己的公网 IP):每个协议一个 socks 入站 → 对应出站,`curl -x socks5h://127.0.0.1:端口 https://www.google.com` 返回 200、`api.ipify.org` 返回 VPS IP 即通过;测完删掉临时配置。
@@ -256,6 +263,8 @@ ssh root@IP 'install -d -m 700 /opt/sub/bin'
 scp scripts/gen-clients.sh scripts/sub-server.sh root@IP:/opt/sub/bin/
 ssh root@IP 'NAME_PREFIX=FRA bash /opt/sub/bin/sub-server.sh'   # 打印三条订阅 URL
 ```
+- **合并多台机器到一个订阅**:把其他机器的分享链接写进本机 `/opt/sub/extra-urls.txt`(`chmod 600`),每行 `前缀 链接`(如 `FRA-old vless://...`),重跑 `sub-server.sh` 即可;前缀别和本机 `NAME_PREFIX` 重名。Surge 证书指纹按服务器各用各的,没有指纹的节点用 `skip-cert-verify`。
+- **代理组不放 DIRECT**:`节点选择 / AI / 流媒体 / 漏网之鱼` 只含代理节点和自动测速组「自建节点」(url-test),节点全挂时宁可断网也不回落直连(有的服务直连会暴露真实 IP)。只有「苹果」这类本来就该直连的组保留 DIRECT。
 - 需要放行 **80/tcp(签证书)+ 8880/tcp(订阅)**;节点改了重跑即刷新,`ROTATE_TOKEN=yes` 换 token。
 - 小火箭:首页 + → 类型 Subscribe → 贴 `/shadowrocket`;Surge:代理组写 `自建 = select, policy-path=<.../surge.list>`;OpenClash:配置订阅里贴 `/clash.yaml`(完整配置),或作为 proxy-provider 合进已有配置。
 - Caddyfile 里 `handle { ... }` / `log { ... }` **不能写成单行**,会报 `Unexpected next token after '{'`,容器无限重启。

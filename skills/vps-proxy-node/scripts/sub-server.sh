@@ -60,11 +60,15 @@ clash_txt = open(f"{src}/openclash.yaml").read()
 clash_proxies = clash_txt[clash_txt.index("proxies:"):clash_txt.index("proxy-groups:")].rstrip()
 clash_names = re.findall(r"^  - name: (.+)$", clash_proxies, re.M)
 
-def groups(names, fmt):
-    g = [("节点选择", names + ["DIRECT"]), ("AI", ["节点选择"] + names),
-         ("流媒体", ["节点选择"] + names + ["DIRECT"]), ("苹果", ["DIRECT", "节点选择"]),
-         ("漏网之鱼", ["节点选择", "DIRECT"])]
-    return [fmt(n, m) for n, m in g]
+# 硬性规则:代理组只放代理节点,全挂宁可断网也不回落直连(苹果组本来就该直连,例外)
+TEST_URL = "http://cp.cloudflare.com/generate_204"
+def groups(names):
+    return [("自建节点", "url-test", names),
+            ("节点选择", "select", ["自建节点"] + names),
+            ("AI", "select", ["节点选择", "自建节点"] + names),
+            ("流媒体", "select", ["节点选择", "自建节点"] + names),
+            ("苹果", "select", ["DIRECT", "节点选择"]),
+            ("漏网之鱼", "select", ["节点选择", "自建节点"])]
 
 # ---------- Surge:托管配置 ----------
 with open(f"{w}/surge.conf", "w") as f:
@@ -73,7 +77,10 @@ with open(f"{w}/surge.conf", "w") as f:
             f"skip-proxy = {SKIP}\nexclude-simple-hostnames = true\n"
             "internet-test-url = http://www.baidu.com\nproxy-test-url = http://cp.cloudflare.com/generate_204\n\n")
     f.write("[Proxy]\n" + "\n".join(surge_nodes) + "\n\n[Proxy Group]\n")
-    f.write("\n".join(groups(surge_names, lambda n, m: f"{n} = select, {', '.join(m)}")) + "\n\n[Rule]\n")
+    for n, t, m in groups(surge_names):
+        extra = f", url={TEST_URL}, interval=300, tolerance=50" if t == "url-test" else ""
+        f.write(f"{n} = {t}, {', '.join(m)}{extra}\n")
+    f.write("\n[Rule]\n")
     for r, pol in RULES:
         f.write(f"RULE-SET,{RS}/Surge/{r}/{r}.list,{pol}" + (",extended-matching" if pol == "REJECT" else "") + "\n")
         if r in SPLIT:
@@ -124,8 +131,11 @@ DNS = """dns:
     - https://dns.alidns.com/dns-query
     - https://doh.pub/dns-query"""
 y = ["mixed-port: 7890", "allow-lan: true", "mode: rule", "log-level: info", "ipv6: false", "", DNS, "", clash_proxies, "", "proxy-groups:"]
-for n, m in [(a, b) for a, b in [(g.split("|")[0], g.split("|")[1].split(",")) for g in groups(clash_names, lambda n, m: n + "|" + ",".join(m))]]:
-    y += [f"  - name: {n}", "    type: select", f"    proxies: [{', '.join(m)}]"]
+for n, t, m in groups(clash_names):
+    y += [f"  - name: {n}", f"    type: {t}"]
+    if t == "url-test":
+        y += [f"    url: {TEST_URL}", "    interval: 300", "    tolerance: 50"]
+    y.append(f"    proxies: [{', '.join(m)}]")
 y += ["", "rule-providers:"]
 for r, _ in RULES:
     y += [f"  {r}:", "    type: http", "    behavior: classical", "    format: yaml",
