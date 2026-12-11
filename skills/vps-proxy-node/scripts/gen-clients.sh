@@ -22,8 +22,12 @@ OUT=/root/clients
 install -d -m 700 "$OUT"
 
 URLS=$(for f in /etc/sing-box/conf/*.json; do
-  sb url "$(basename "$f" .json)" 2>&1 | sed -r 's/\x1b\[[0-9;]*m//g' | grep -E '^(vless|hysteria2|anytls)://' || true
+  sb url "$(basename "$f" .json)" 2>&1 | sed -r 's/\x1b\[[0-9;]*m//g' | grep -E '^(vless|hysteria2|anytls)://' | sed "s#^#$PREFIX #" || true
 done)
+# 额外节点(如其他机器):EXTRA_URLS 文件每行 "前缀 链接"
+EXTRA="${EXTRA_URLS:-/opt/sub/extra-urls.txt}"
+[ -s "$EXTRA" ] && URLS="$URLS
+$(grep -E '^[^ #]+ (vless|hysteria2|anytls)://' "$EXTRA" || true)"
 [ -n "$URLS" ] || { echo "没拿到任何分享链接"; exit 1; }
 
 PREFIX="$PREFIX" OUT="$OUT" python3 - "$URLS" <<'PY'
@@ -32,15 +36,18 @@ from urllib.parse import urlsplit, parse_qs, unquote
 
 prefix, out = os.environ["PREFIX"], os.environ["OUT"]
 nodes = []
-for line in sys.argv[1].split():
+for row in sys.argv[1].splitlines():
+    if not row.strip(): continue
+    pfx, line = row.split(None, 1)
     u = urlsplit(line)
     q = {k: v[0] for k, v in parse_qs(u.query).items()}
     kind = {"vless": "Reality", "hysteria2": "Hy2", "anytls": "AnyTLS"}[u.scheme]
-    nodes.append(dict(scheme=u.scheme, name=f"{prefix}-{kind}", secret=unquote(u.username),
+    nodes.append(dict(scheme=u.scheme, name=f"{pfx}-{kind}", pfx=pfx, secret=unquote(u.username),
                       host=u.hostname, port=u.port, q=q, raw=line.split("#")[0]))
 
 order = {"vless": 0, "anytls": 1, "hysteria2": 2}
-nodes.sort(key=lambda n: order[n["scheme"]])
+pfx_order = list(dict.fromkeys(n["pfx"] for n in nodes))
+nodes.sort(key=lambda n: (pfx_order.index(n["pfx"]), order[n["scheme"]]))
 
 # ---------- Shadowrocket:原样链接,只改备注名 ----------
 with open(f"{out}/shadowrocket.txt", "w") as f:
@@ -49,15 +56,16 @@ with open(f"{out}/shadowrocket.txt", "w") as f:
 
 # ---------- Surge ----------
 # 233boy 的 hysteria2 / anytls 共用同一张自签证书,anytls 链接里没带指纹就借 hy2 的
-shared_pin = next((n["q"]["pinSHA256"] for n in nodes if n["q"].get("pinSHA256")), "")
+pins = {n["host"]: n["q"]["pinSHA256"] for n in nodes if n["q"].get("pinSHA256")}
 surge = []
 for n in nodes:
-    q, pin = n["q"], n["q"].get("pinSHA256", shared_pin)
+    q, pin = n["q"], n["q"].get("pinSHA256", pins.get(n["host"], ""))
     cert = f"server-cert-fingerprint-sha256={pin}" if pin else "skip-cert-verify=true"
     if n["scheme"] == "anytls":
         surge.append(f'{n["name"]} = anytls, {n["host"]}, {n["port"]}, password={n["secret"]}, {cert}, reuse=true')
     elif n["scheme"] == "hysteria2":
-        surge.append(f'{n["name"]} = hysteria2, {n["host"]}, {n["port"]}, password={n["secret"]}, {cert}, download-bandwidth=200')
+        hop = f', port-hopping="{os.environ["HY2_HOP_PORTS"]}"' if os.environ.get("HY2_HOP_PORTS") and n["pfx"] == prefix else ""
+        surge.append(f'{n["name"]} = hysteria2, {n["host"]}, {n["port"]}, password={n["secret"]}, {cert}, download-bandwidth=200{hop}')
 names = [n["name"] for n in nodes if n["scheme"] != "vless"]
 with open(f"{out}/surge.conf", "w") as f:
     f.write("# Surge 不支持 VLESS-Reality,这里只有 AnyTLS / Hysteria2\n[Proxy]\n")
@@ -76,6 +84,9 @@ for n in nodes:
               "    reality-opts:", f'      public-key: {q.get("pbk", "")}', f'      short-id: "{q.get("sid", "")}"']
     elif n["scheme"] == "hysteria2":
         y += [f'    password: {n["secret"]}', "    alpn: [h3]", "    skip-cert-verify: true"]
+        # 端口跳跃只给本机节点(服务端 hy2-hop.service 把这段 UDP 转到 Hy2 端口)
+        if os.environ.get("HY2_HOP_PORTS") and n["pfx"] == prefix:
+            y.append(f'    ports: {os.environ["HY2_HOP_PORTS"]}')
     else:
         y += [f'    password: {n["secret"]}', "    client-fingerprint: chrome", "    udp: true", "    skip-cert-verify: true"]
     y.append("")

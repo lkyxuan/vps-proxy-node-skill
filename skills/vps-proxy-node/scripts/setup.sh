@@ -146,14 +146,18 @@ if [ -n "$SSH_PUBKEY" ]; then
   if [ "$DISABLE_PASSWORD_AUTH" = "yes" ] && [ -s /root/.ssh/authorized_keys ]; then
     sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
     grep -q '^PasswordAuthentication no' /etc/ssh/sshd_config || echo 'PasswordAuthentication no' >> /etc/ssh/sshd_config
+    # 键盘交互认证(PAM)也能拿密码登录,一并关掉
+    sed -ri 's/^#?(KbdInteractiveAuthentication|ChallengeResponseAuthentication).*/\1 no/' /etc/ssh/sshd_config
+    grep -q '^KbdInteractiveAuthentication no' /etc/ssh/sshd_config || echo 'KbdInteractiveAuthentication no' >> /etc/ssh/sshd_config
     # 清理 Ubuntu cloud-init 常写的 drop-in 覆盖(否则改主配置无效!)
     if ls /etc/ssh/sshd_config.d/*.conf >/dev/null 2>&1; then
       sed -ri 's/^#?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config.d/*.conf
+      sed -ri 's/^#?(KbdInteractiveAuthentication|ChallengeResponseAuthentication).*/\1 no/' /etc/ssh/sshd_config.d/*.conf
     fi
     echo "已关闭密码登录。"
   fi
   sshd -t && { systemctl restart ssh 2>/dev/null || systemctl restart sshd; }
-  echo "生效值:"; sshd -T | grep -E '^(passwordauthentication|pubkeyauthentication)'
+  echo "生效值:"; sshd -T | grep -E '^(passwordauthentication|pubkeyauthentication|kbdinteractiveauthentication)'
 else
   echo "未提供 SSH_PUBKEY,跳过。设置该变量后重跑本段。"
 fi
