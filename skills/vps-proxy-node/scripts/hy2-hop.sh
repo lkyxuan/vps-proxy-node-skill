@@ -18,6 +18,8 @@ HOP_PORTS="${HOP_PORTS:-20000-40000}"
 RANGE="${HOP_PORTS/-/:}"
 command -v iptables >/dev/null || apt-get install -y iptables
 
+# 重跑换端口时,先停旧服务让它的 ExecStop 删掉旧规则(RemainAfterExit 的 oneshot 不会因 --now 重跑)
+systemctl stop hy2-hop 2>/dev/null || true
 cat > /etc/systemd/system/hy2-hop.service <<UNIT
 [Unit]
 Description=Hysteria2 port hopping (UDP $HOP_PORTS -> $HY2_PORT)
@@ -35,5 +37,6 @@ ExecStop=-/bin/sh -c 'iptables -t nat -D PREROUTING -p udp --dport $RANGE -j RED
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now hy2-hop
+systemctl enable hy2-hop >/dev/null 2>&1
+systemctl restart hy2-hop
 iptables -t nat -S PREROUTING | grep -- "--to-ports $HY2_PORT" && echo "端口跳跃已生效:UDP $HOP_PORTS -> $HY2_PORT"
